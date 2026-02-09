@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Penguin Launcher</title>
+  <style>
+    html,body{height:100%;margin:0;background:#071024;color:#fff;font-family:Inter,Segoe UI,Arial}
+    #wrap{height:100vh;display:flex;align-items:center;justify-content:center}
+    canvas{background:linear-gradient(#7ed0ff,#4aa3ff);border:6px solid rgba(255,255,255,0.06);box-shadow:0 12px 40px rgba(0,0,0,0.6)}
+    #hud{position:absolute;left:18px;top:18px;color:#fff;font-weight:700}
+    #hud div{margin-bottom:6px}
+    #center{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.55);padding:18px;border-radius:12px;display:block;width:360px}
+    button{background:#ffd166;border:none;padding:10px 14px;border-radius:8px;cursor:pointer;font-weight:700}
+    .muted{opacity:0.85;color:#fff}
+    #shop{position:absolute;right:18px;top:18px;background:rgba(0,0,0,0.45);padding:12px;border-radius:10px}
+    #shop h3{margin:0 0 8px 0}
+    .item{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+    .small{font-size:13px;color:#eee}
+    #controls{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);color:#fff;opacity:0.9}
+    .shop-row{display:flex;gap:8px;align-items:center}
+    .btn-small{padding:6px 8px;font-size:13px;border-radius:6px}
+    #powerBar{width:280px;height:14px;background:rgba(0,0,0,0.25);border-radius:8px;overflow:hidden}
+    #powerFill{height:100%;background:linear-gradient(90deg,#ff7a18,#ffde59);width:0%}
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="c" width="900" height="540"></canvas>
+    <div id="hud">
+      <div>Money: $<span id="money">0</span> &nbsp;|&nbsp; Best: <span id="best">0</span></div>
+      <div>Distance: <span id="dist">0</span>m &nbsp;|&nbsp; Launches: <span id="launches">0</span></div>
+    </div>
+
+    <div id="center">
+      <h2 style="margin:0 0 8px 0">Penguin Launcher</h2>
+      <div style="margin-bottom:10px">Hold <strong>Space</strong> (or touch) to build power then release to launch your penguin horizontally. Earn money based on distance and upgrade your launch system!</div>
+      <div style="display:flex;gap:10px;justify-content:center;margin-bottom:8px">
+        <button id="launchBtn">Launch</button>
+        <button id="shopBtn">Shop</button>
+        <button id="resetBtn">Reset</button>
+      </div>
+      <div style="margin-top:8px;display:flex;gap:10px;align-items:center;justify-content:center">
+        <div id="powerBar"><div id="powerFill"></div></div>
+      </div>
+    </div>
+
+    <div id="shop" style="display:none">
+      <h3>Shop</h3>
+      <div id="moneyRow" class="small">Your money: $<span id="shopMoney">0</span></div>
+      <div style="height:8px"></div>
+      <div id="items"></div>
+      <div style="height:8px"></div>
+      <div style="display:flex;gap:8px"><button id="closeShop" class="btn-small">Close</button><button id="clearSave" class="btn-small">Reset Save</button></div>
+    </div>
+
+    <div id="controls">Controls: Hold Space / Tap to charge and release to launch. Press P mid-air to deploy parachute (if purchased). Press R to reset.</div>
+  </div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// Game state
+let running = false; let last = 0; let camX = 0;
+let money = parseInt(localStorage.getItem('pengMoney')||'0',10) || 0;
+let best = parseInt(localStorage.getItem('pengBest')||'0',10) || 0;
+let launches = 0;
+
+// Penguin
+const peng = {x:80,y:H-110,w:40,h:28,vx:0,vy:0,alive:true,launched:false};
+const groundY = H - 80;
+
+// Upgrades & shop
+const shopDataKey = 'pengShop';
+const savedShop = JSON.parse(localStorage.getItem(shopDataKey) || 'null');
+const shopDefaults = { motor:0, sling:0, strap:0, winch:0, aero:0, glide:0, parachute:0, earn:0, icewax:0, tipJar:0 };
+const shop = Object.assign({}, shopDefaults, savedShop || {});
+
+const ITEMS = [
+  {id:'motor', name:'Motor Mk', baseCost:50, max:8, desc:'Increases base launch power.'},
+  {id:'sling', name:'Sling Tension', baseCost:60, max:6, desc:'Stronger sling multiplies launch energy.'},
+  {id:'strap', name:'Longer Strap', baseCost:80, max:5, desc:'Increases max pull (higher peak power).'},
+  {id:'winch', name:'Winch', baseCost:70, max:5, desc:'Charge faster so you reach full power sooner.'},
+  {id:'aero', name:'Aerodynamics', baseCost:70, max:6, desc:'Greatly reduces air drag so you keep speed and fly farther.'},
+  {id:'glide', name:'Glide Suit', baseCost:90, max:4, desc:'Reduces gravity for longer flight.'},
+  {id:'parachute', name:'Parachute', baseCost:120, max:2, desc:'Deploy to slow descent (auto on landing).'},
+  {id:'earn', name:'Coin Magnet', baseCost:100, max:6, desc:'Increase money earned per meter.'},
+  {id:'icewax', name:'Ice Wax', baseCost:40, max:4, desc:'Greatly reduces ground friction so you slide much farther after landing.'},
+
+  {id:'tipJar', name:'Tip Jar', baseCost:10, max:20, desc:'Small guaranteed flat bonus each launch.'}
+];
+
+// Launch mechanics
+let charging = false; let power = 0; const MAX_POWER = 100; // percent
+let chargeDir = 1; // 1 = increasing, -1 = decreasing
+const basePower = 420; // base horizontal speed
+const gravity = 900; // px/s^2
+
+// angle timing mechanic
+let awaitingAngle = false; // waiting for player to lock angle
+let angleMeter = 0; // 0..1
+let angleDir = 1;
+let angleTimer = 0;
+const angleWindow = 1.6; // seconds before auto-lock
+const angleSpeed = 1.6; // speed of oscillator
+let lockedAngleDeg = 45; // last locked angle (deg)
+let verticalBias = 0; // 0..1, extra vertical control
+const verticalStep = 0.05; // step when adjusting vertical bias with keys
+
+// UI refs
+const moneyEl = document.getElementById('money');
+const bestEl = document.getElementById('best');
+const distEl = document.getElementById('dist');
+const launchesEl = document.getElementById('launches');
+const powerFill = document.getElementById('powerFill');
+const shopEl = document.getElementById('shop');
+const itemsEl = document.getElementById('items');
+const shopMoney = document.getElementById('shopMoney');
+
+function save(){ localStorage.setItem('pengMoney', money); localStorage.setItem('pengBest', best); localStorage.setItem(shopDataKey, JSON.stringify(shop)); }
+
+function resetSave(){ money = 0; best = 0; for(const k in shop) shop[k] = 0; save(); updateHUD(); renderShop(); }
+
+function moneyForDistance(d){ return Math.max(1, Math.floor(d / 5)); }
+
+function getStats(){
+  const motorBonus = 1 + (shop.motor || 0) * 0.12; // multiplies base power
+  const slingMul = 1 + (shop.sling || 0) * 0.18; // extra multiplier from sling tension
+  const maxPowerAdd = (shop.strap || 0) * 24; // increases max pull
+  const chargeRate = 1 + (shop.winch || 0) * 0.25; // increases charge speed
+  // reduce aerodynamic slowdown: more aero reduces drag (buffed)
+  const dragReduction = Math.max(0, 0.04 - (shop.aero || 0) * 0.01);
+  const drag = 1 - dragReduction; // drag multiplier (closer to 1 is better)
+  const gravityMult = 1 - Math.min(0.65, (shop.glide || 0) * 0.12);
+  const earnMult = 1 + Math.min(3, (shop.earn || 0) * 0.15);
+  const parachute = Math.min(0.6, (shop.parachute || 0) * 0.35);
+  // ground friction: base deceleration (px/s^2) reduced by icewax levels
+  const groundFrictionBase = 260;
+  const iceBonus = Math.min(0.95, (shop.icewax || 0) * 0.28); // big per-level buff
+  const groundFriction = Math.max(6, Math.floor(groundFrictionBase * (1 - iceBonus)));
+  return {motorBonus, slingMul, maxPowerAdd, chargeRate, drag, gravityMult, earnMult, parachute, groundFriction};
+}
+
+// Shop UI
+function renderShop(){
+  itemsEl.innerHTML = '';
+  shopMoney.textContent = money;
+  ITEMS.forEach(it=>{
+    const lvl = shop[it.id] || 0;
+    const cost = Math.floor(it.baseCost * Math.pow(1.6, lvl));
+    const row = document.createElement('div'); row.className = 'item';
+    const left = document.createElement('div'); left.innerHTML = `<strong>${it.name}</strong> <div class="small muted">${it.desc}</div>`;
+    const right = document.createElement('div');
+    const buyBtn = document.createElement('button'); buyBtn.className='btn-small'; buyBtn.textContent = lvl>=it.max? 'MAX' : `$${cost}`;
+    buyBtn.disabled = (lvl>=it.max) || (money < cost);
+    buyBtn.addEventListener('click', ()=>{ if(money < cost) return; money -= cost; shop[it.id] = Math.min(it.max, (shop[it.id]||0)+1); save(); renderShop(); updateHUD(); });
+    right.appendChild(document.createTextNode('Lv ' + lvl + ' ')); right.appendChild(buyBtn);
+    row.appendChild(left); row.appendChild(right);
+    itemsEl.appendChild(row);
+  });
+}
+
+// Controls
+window.addEventListener('keydown', e=>{ if(e.code==='Space') startCharge(); if(e.code==='KeyR') resetLaunch();
+  if((e.code==='ArrowUp' || e.code==='KeyW') && (charging || awaitingAngle)){ verticalBias = Math.min(1, verticalBias + verticalStep); }
+  if((e.code==='ArrowDown' || e.code==='KeyS') && (charging || awaitingAngle)){ verticalBias = Math.max(0, verticalBias - verticalStep); }
+});
+window.addEventListener('keyup', e=>{ if(e.code==='Space') doLaunch(); });
+canvas.addEventListener('mousedown', startCharge); canvas.addEventListener('mouseup', doLaunch);
+canvas.addEventListener('touchstart', (e)=>{ e.preventDefault(); startCharge(); }, {passive:false});
+canvas.addEventListener('touchend', (e)=>{ e.preventDefault(); doLaunch(); }, {passive:false});
+
+document.getElementById('launchBtn').addEventListener('click', ()=>{ if(!peng.launched) startCharge(true); else resetLaunch(); });
+document.getElementById('shopBtn').addEventListener('click', ()=>{ shopEl.style.display = 'block'; renderShop(); });
+document.getElementById('closeShop').addEventListener('click', ()=>{ shopEl.style.display='none'; });
+document.getElementById('resetBtn').addEventListener('click', resetLaunch);
+document.getElementById('clearSave').addEventListener('click', ()=>{ if(confirm('Reset all progress?')) resetSave(); });
+
+function startCharge(force=false){ if(peng.launched) return; charging = true; power = 0; chargeDir = 1; awaitingAngle = false; angleMeter = 0; angleDir = 1; angleTimer = 0; }
+
+function doLaunch(){
+  // first press/release ends charge and immediately launches at fixed 50°
+  if(charging){
+    charging = false;
+    // lock to 45° and launch immediately
+    lockedAngleDeg = 45;
+    launchWithAngle(lockedAngleDeg);
+    return;
+  }
+
+  // fallback: if not charging and not awaitingAngle, do nothing
+}
+
+function resetLaunch(){ // put back to start
+  peng.x = 80; peng.y = groundY - peng.h; peng.vx = 0; peng.vy = 0; peng.launched = false; peng.alive = true; parachuteDeployed = false; camX = 0; updateHUD(); }
+
+function updateHUD(){ moneyEl.textContent = money; bestEl.textContent = best; shopMoney.textContent = money; distEl.textContent = Math.max(0, Math.floor((peng.x - 80)/10)); }
+
+// physics and loop
+let parachuteDeployed = false;
+function update(dt){
+  const statsNow = getStats();
+  const effectiveMaxPower = Math.min(250, MAX_POWER + statsNow.maxPowerAdd); // cap
+  if(charging){
+    const baseCharge = 140; // base units per second
+    const statsNow2 = getStats();
+    // bounce the power so it goes up to max then back down, making perfect timing harder
+    power += baseCharge * dt * statsNow2.chargeRate * chargeDir;
+    if(power >= effectiveMaxPower){ power = effectiveMaxPower; chargeDir = -1; }
+    if(power <= 0){ power = 0; chargeDir = 1; }
+    powerFill.style.width = (power / effectiveMaxPower * 100) + '%';
+  }
+
+  // while awaiting angle timing, update the angle oscillation
+  if(awaitingAngle){
+    angleTimer += dt;
+    angleMeter += angleDir * angleSpeed * dt;
+    if(angleMeter > 1){ angleMeter = 1; angleDir = -1; }
+    if(angleMeter < 0){ angleMeter = 0; angleDir = 1; }
+    // auto-lock when angle window expires
+    if(angleTimer >= angleWindow){
+      // auto lock at default ~45deg
+      angleMeter = 0.5; awaitingAngle = false; lockedAngleDeg = 45;
+      launchWithAngle(lockedAngleDeg);
+    }
+  }
+
+  // if not launched yet and not awaiting angle, don't simulate physics
+  if(!peng.launched && !awaitingAngle) return;
+
+  const stats = getStats();
+  const drag = stats.drag; const gMult = stats.gravityMult;
+  // boost removed
+  // no special key: use KeyB for boost
+
+
+
+
+  // parachute deploy (press P) - manual deploy if purchased
+  if((keys['p'] || keys['P']) && peng.launched && !parachuteDeployed && (shop.parachute || 0) > 0){
+    parachuteDeployed = true;
+    if(peng.vy > 0) peng.vy *= 0.5; // slow immediate descent
+    // consume the key press so it doesn't re-trigger repeatedly
+    keys['p'] = false; keys['P'] = false;
+  }
+
+  // apply drag and gravity (parachute reduces gravity when deployed)
+  peng.vx *= Math.pow(drag, dt*5);
+  let parachuteFactor = 1;
+  if(parachuteDeployed){
+    const parachuteStrength = Math.min(0.9, getStats().parachute || 0);
+    parachuteFactor = Math.max(0.12, 1 - parachuteStrength);
+  }
+  peng.vy += gravity * dt * gMult * parachuteFactor;
+
+  peng.x += peng.vx * dt;
+  peng.y += peng.vy * dt;
+
+  // ground collision and sliding when Ice Wax is purchased
+  if(peng.y + peng.h >= groundY){
+    peng.y = groundY - peng.h;
+    peng.vy = 0;
+    if(peng.launched){
+      const gf = stats.groundFriction || 220;
+      if((shop.icewax || 0) > 0){
+        // apply ground deceleration instead of instantly finishing
+        const sign = peng.vx >= 0 ? 1 : -1;
+        peng.vx -= sign * gf * dt;
+        // small ground drag for realism
+        peng.vx *= 0.997;
+        // if we nearly stopped, finish
+        if(Math.abs(peng.vx) < 30){
+          finishLaunch();
+        }
+      } else {
+        // no ice wax -> stop immediately
+        finishLaunch();
+      }
+    }
+  }
+
+  // fall out of bounds => finish
+  if(peng.y > H + 200){ finishLaunch(); }
+}
+
+function finishLaunch(){ peng.launched = false; peng.alive = false; const dist = Math.max(0, Math.floor((peng.x - 80) / 10)); const stats = getStats(); const earnedBase = moneyForDistance(dist); const earned = Math.max(1, Math.floor(earnedBase * stats.earnMult)); const tipBonus = shop.tipJar || 0; money += earned + tipBonus; best = Math.max(best, dist); save(); updateHUD(); // small feedback
+  setTimeout(()=>{ alert('You traveled ' + dist + 'm and earned $' + (earned + tipBonus) + '! (tip $' + tipBonus + ')'); resetLaunch(); }, 60);
+}
+
+// small keys map for boost
+const keys = {};
+window.addEventListener('keydown', e=>{ keys[e.key] = true; }); window.addEventListener('keyup', e=>{ keys[e.key] = false; });
+
+function drawTrajectory(pNorm, stats){
+  // simulate simple projectile from anchor point with given power norm (default angle mapping)
+  const anchorX = 60, anchorY = groundY - 12;
+  const angleDeg = 12 + Math.min(18, Math.floor(pNorm * 14));
+  drawTrajectoryForAngle(pNorm, stats, angleDeg);
+}
+
+function drawTrajectoryForAngle(pNorm, stats, angleDeg){
+  const anchorX = 60;
+  const angle = angleDeg * Math.PI / 180;
+  const speed = basePower * pNorm * stats.motorBonus * stats.slingMul;
+  let vx = speed * Math.cos(angle);
+  let vy = -speed * Math.sin(angle);
+  const dt = 0.06;
+  let sx = anchorX + 40 - pNorm * 64 + 6;
+  let sy = groundY - peng.h - pNorm*18 + 6;
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  for(let i=0;i<120;i++){
+    vx *= Math.pow(stats.drag, dt*5);
+    vy += gravity * dt * stats.gravityMult;
+    sx += vx * dt; sy += vy * dt;
+    if(sy > groundY) break;
+    if(i%2===0) ctx.fillRect(sx, sy, 3, 3);
+  }
+}
+
+function launchWithAngle(angleDeg){
+  const stats = getStats();
+  const effectiveMaxPower = Math.min(250, MAX_POWER + stats.maxPowerAdd);
+  const pNorm = Math.min(1, power / Math.max(1, effectiveMaxPower));
+  const angle = angleDeg * Math.PI / 180;
+  const speed = basePower * pNorm * stats.motorBonus * stats.slingMul;
+  peng.vx = speed * Math.cos(angle);
+  peng.vy = -speed * Math.sin(angle);
+  // place peng at pulled position
+  const anchorX = 60;
+  peng.x = anchorX + 40 - pNorm * 64;
+  peng.y = groundY - peng.h - pNorm * 18;
+  peng.launched = true;
+  peng.alive = true;
+  // reset power visuals and variables
+  power = 0;
+  powerFill.style.width = '0%';
+  awaitingAngle = false;
+  charging = false;
+  angleMeter = 0;
+  angleDir = 1;
+  angleTimer = 0;
+  // increment launch count and update HUD
+  launches++;
+  launchesEl.textContent = launches;
+}
+
+function drawPeng(x,y,w,h){ // simple penguin
+  // body
+  ctx.fillStyle='#0b3b5a'; ctx.beginPath(); ctx.ellipse(x + w/2, y + h/2, w*0.52, h*0.52, 0,0,Math.PI*2); ctx.fill();
+  // belly
+  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.ellipse(x + w/2, y + h/2 + 4, w*0.36, h*0.44, 0,0,Math.PI*2); ctx.fill();
+  // beak
+  ctx.fillStyle='#ffb703'; ctx.beginPath(); ctx.moveTo(x + w - 6, y + h/2); ctx.lineTo(x + w + 6, y + h/2 - 4); ctx.lineTo(x + w + 6, y + h/2 + 4); ctx.closePath(); ctx.fill();
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+
+  // screen-space background
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#dff7ff'); g.addColorStop(0.6,'#a7e7ff'); g.addColorStop(1,'#8ad0ff'); ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  // compute power metrics for pull and camera
+  const statsNow = getStats();
+  const effectiveMaxPower = Math.min(250, MAX_POWER + statsNow.maxPowerAdd);
+  const pNorm = Math.min(1, power / effectiveMaxPower);
+  const anchorX = 60;
+  const pullX = anchorX + 40 - pNorm * 64;
+
+  // update camera: keep penguin within margins (use pull pos if not launched)
+  const leftMargin = W * 0.25;
+  const rightMargin = W * 0.75;
+  const pengScreenX = (!peng.launched && charging) ? pullX : peng.x;
+  if(pengScreenX - camX > rightMargin) camX = pengScreenX - rightMargin;
+  if(pengScreenX - camX < leftMargin) camX = pengScreenX - leftMargin;
+  if(camX < 0) camX = 0;
+
+  // draw world (translated)
+  ctx.save(); ctx.translate(-camX, 0);
+
+  // distant snowy mountains
+  ctx.fillStyle='#dbeffd'; ctx.beginPath(); ctx.moveTo(0,H*0.6); ctx.lineTo(W*0.18,H*0.28); ctx.lineTo(W*0.35,H*0.6); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(W*0.25,H*0.6); ctx.lineTo(W*0.55,H*0.22); ctx.lineTo(W*0.78,H*0.6); ctx.closePath(); ctx.fill();
+
+  // snow ridge and ice ground
+  ctx.fillStyle='#f8fbff'; ctx.fillRect(0,groundY - 8, W, 18);
+  ctx.fillStyle='#bfe8ff'; ctx.fillRect(0,groundY, W, H-groundY);
+
+  // subtle snowflakes
+  for(let i=0;i<18;i++){
+    const sx = (i*73 + (Date.now()/40)) % W;
+    const sy = (i*43 + (Date.now()/60)) % (groundY - 40);
+    ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillRect(sx, sy, 2, 2);
+  }
+
+  // slingshot
+  const anchorY = groundY - 12;
+  ctx.fillStyle = '#6b4a3a'; ctx.fillRect(anchorX - 10, anchorY - 28, 8, 36); ctx.fillRect(anchorX + 20, anchorY - 28, 8, 36);
+
+  // bands
+  ctx.strokeStyle = 'rgba(90,40,30,0.95)'; ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.moveTo(anchorX - 2, anchorY - 8); ctx.lineTo(pullX + 6, groundY - peng.h - pNorm*18 + 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(anchorX + 28, anchorY - 8); ctx.lineTo(pullX + 6, groundY - peng.h - pNorm*18 + 6); ctx.stroke();
+
+  // trajectory
+  if(charging){ drawTrajectory(pNorm, statsNow); }
+  if(awaitingAngle){ const aNorm = angleMeter; const aDeg = 20 + aNorm * 60; drawTrajectoryForAngle(pNorm, statsNow, aDeg); ctx.fillStyle='rgba(0,0,0,0.12)'; ctx.fillRect(12, groundY - 84, 120, 8); const gx = 12 + Math.floor(aNorm * 112); ctx.fillStyle='#ffde59'; ctx.fillRect(gx, groundY - 86, 6, 12); ctx.fillStyle='#002'; ctx.fillText('Angle: ' + Math.round(aDeg) + '°', 12, groundY - 92); }
+
+  // penguin & parachute
+  const drawX = pengScreenX;
+  const drawY = (!peng.launched && charging) ? groundY - peng.h - pNorm*18 : peng.y;
+  drawPeng(drawX, drawY, peng.w, peng.h);
+  if(parachuteDeployed){ ctx.fillStyle='rgba(255,255,255,0.95)'; ctx.beginPath(); ctx.arc(drawX + peng.w/2, drawY - 8, 18, Math.PI, 2*Math.PI); ctx.fill(); ctx.strokeStyle='rgba(0,0,0,0.08)'; ctx.stroke(); }
+
+  // ground markers
+  ctx.fillStyle='rgba(0,0,0,0.05)'; for(let i=0;i<12;i++){ ctx.fillRect(280 + i*120, groundY - 8, 100, 6); }
+
+  // red flag at best
+  if(best > 0){ const flagX = 80 + best * 10; ctx.fillStyle = '#6b4a3a'; ctx.fillRect(flagX - 2, groundY - 70, 4, 60); ctx.fillStyle = '#ff4d4d'; ctx.beginPath(); ctx.moveTo(flagX + 4, groundY - 70); ctx.lineTo(flagX + 20, groundY - 58); ctx.lineTo(flagX + 4, groundY - 46); ctx.closePath(); ctx.fill(); }
+
+  ctx.restore();
+
+  // HUD (screen-space)
+  ctx.fillStyle='#053d45'; ctx.fillRect(0,groundY+2,W,60);
+  ctx.fillStyle='#fff'; ctx.fillText('Distance: ' + Math.floor((peng.x-80)/10) + 'm', 18, groundY + 28);
+  ctx.fillText('TipJar: $' + (shop.tipJar||0), W - 220, 34);
+
+  // power overlay
+  powerFill.style.width = (power / Math.max(1,effectiveMaxPower) * 100) + '%';
+}
+
+function loop(t){ if(!last) last = t; const dt = Math.min((t-last)/1000,0.03); last = t; update(dt); draw(); requestAnimationFrame(loop); }
+
+// init
+function startGame(){ updateHUD(); renderShop(); resetLaunch(); last = 0; running = true; requestAnimationFrame(loop); }
+startGame();
+
+// UI updates
+updateHUD();
+
+// save frequent
+setInterval(save, 2000);
+
+</script>
+</body>
+</html>
