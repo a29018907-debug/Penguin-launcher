@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spike Dodger - Avoid the Falling Spikes!</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+            background: #000;
+        }
+
+        #gameContainer {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        canvas {
+            display: block;
+            background: linear-gradient(to bottom, #1a1a2e 0%, #16213e 100%);
+            border: 3px solid #00ff00;
+        }
+
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #00ff00;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 0 0 10px #00ff00;
+            font-family: monospace;
+            z-index: 10;
+        }
+
+        .stat {
+            margin-bottom: 10px;
+        }
+
+        #gameOverScreen, #levelUpScreen {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.95);
+            color: #00ff00;
+            padding: 60px;
+            border-radius: 10px;
+            text-align: center;
+            font-size: 32px;
+            z-index: 20;
+            display: none;
+            border: 4px solid #00ff00;
+            font-family: monospace;
+            text-shadow: 0 0 10px #00ff00;
+        }
+
+        #gameOverScreen h1, #levelUpScreen h1 {
+            margin-bottom: 20px;
+            font-size: 64px;
+        }
+
+        #restartBtn {
+            margin-top: 30px;
+            padding: 15px 40px;
+            font-size: 28px;
+            background: #00ff00;
+            color: #000;
+            border: 2px solid #00ff00;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+            font-family: monospace;
+        }
+
+        #restartBtn:hover {
+            background: #00cc00;
+            border-color: #00cc00;
+        }
+
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: #00ff00;
+            font-size: 16px;
+            text-shadow: 0 0 10px #00ff00;
+            font-family: monospace;
+        }
+
+        #healthBar {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            color: #00ff00;
+            font-size: 18px;
+            font-family: monospace;
+            text-shadow: 0 0 10px #00ff00;
+            z-index: 10;
+        }
+
+        .health-display {
+            margin-bottom: 10px;
+            font-weight: bold;
+        }
+
+        .health-bar {
+            width: 200px;
+            height: 20px;
+            border: 2px solid #00ff00;
+            background: rgba(0, 255, 0, 0.1);
+            margin-top: 5px;
+        }
+
+        .health-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #ff0000, #ffff00, #00ff00);
+            transition: width 0.2s;
+        }
+
+        #combo {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            margin-top: 100px;
+            color: #ffff00;
+            font-size: 18px;
+            font-family: monospace;
+            text-shadow: 0 0 10px #ffff00;
+            z-index: 10;
+        }
+
+        #highScore {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #00ff00;
+            font-size: 18px;
+            font-family: monospace;
+            text-shadow: 0 0 10px #00ff00;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas"></canvas>
+        <div id="ui">
+            <div class="stat">Level: <span id="level">1</span></div>
+            <div class="stat">Score: <span id="score">0</span></div>
+        </div>
+        <div id="healthBar">
+            <div class="health-display">Health: <span id="healthText">100</span>/100</div>
+            <div class="health-bar">
+                <div class="health-fill" id="healthFill" style="width: 100%"></div>
+            </div>
+        </div>
+        <div id="combo">
+            Combo: <span id="comboCount">0</span>x<br>
+            Multiplier: <span id="multiplier">1.0</span>x
+        </div>
+        <div id="highScore">
+            Best: <span id="bestScore">0</span>
+        </div>
+        <div id="gameOverScreen">
+            <h1>GAME OVER</h1>
+            <p>You survived <span id="finalScore">0</span> points</p>
+            <button id="restartBtn">Click or Press SPACE to Restart</button>
+        </div>
+        <div id="levelUpScreen">
+            <h1>LEVEL UP!</h1>
+            <p>You reached Level <span id="levelNum">2</span></p>
+            <p>Get ready!</p>
+            <button id="restartBtn">Click or Press SPACE to Continue</button>
+        </div>
+        <div id="controls">
+            <p>Arrow Keys or A/D to Move | Dodge the falling spikes!</p>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        canvas.width = window.innerWidth * 0.35;
+        canvas.height = window.innerHeight * 0.35;
+
+        // Game State
+        const STATE = {
+            PLAYING: 'playing',
+            GAME_OVER: 'gameOver',
+            LEVEL_UP: 'levelUp'
+        };
+
+        let gameState = STATE.PLAYING;
+        let score = 0;
+        let level = 1;
+        let spikeCounter = 0;
+        let comboCount = 0;
+        let highScore = localStorage.getItem('spikeGameHighScore') || 0;
+
+        // Player (Star)
+        const player = {
+            x: canvas.width / 2,
+            y: canvas.height - 80,
+            radius: 20,
+            velocityX: 0,
+            velocityY: 0,
+            speed: 6,
+            health: 100,
+            maxHealth: 100,
+            color: '#00ff00'
+        };
+
+        // Input
+        const keys = {};
+
+        // Game objects
+        let spikes = [];
+        let particles = [];
+        let powerUps = [];
+
+        // Difficulty settings
+        function getDifficultySettings() {
+            return {
+                spawnRate: Math.max(25 - level * 3, 8),
+                spikeSpeed: 2 + level * 2,
+                spawnWidth: 40 + level * 10,
+                spikeSize: 20 + level * 2
+            };
+        }
+
+        function spawnSpike() {
+            const settings = getDifficultySettings();
+            const spikeCount = Math.random() > 0.8 ? 2 : 1; // 20% chance of double spike
+            
+            for (let i = 0; i < spikeCount; i++) {
+                const x = Math.random() * (canvas.width - settings.spawnWidth) + settings.spawnWidth / 2;
+                const offset = i === 1 ? canvas.width * 0.15 : 0;
+                spikes.push({
+                    x: x + offset,
+                    y: -50,
+                    width: settings.spikeSize,
+                    height: 40,
+                    velocity: settings.spikeSpeed,
+                    color: `hsl(${Math.random() * 30}, 100%, 50%)`
+                });
+            }
+        }
+
+        function createParticles(x, y, count = 10) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * 8,
+                    vy: Math.random() * -6 - 2,
+                    life: 30,
+                    color: '#00ff00'
+                });
+            }
+        }
+
+        function spawnPowerUp(x, y) {
+            const types = ['shield', 'health'];
+            powerUps.push({
+                x: x,
+                y: y,
+                type: types[Math.floor(Math.random() * types.length)],
+                radius: 12,
+                velocity: 1,
+                rotation: 0
+            });
+        }
+
+        function drawPowerUp(powerUp) {
+            ctx.save();
+            ctx.translate(powerUp.x, powerUp.y);
+            ctx.rotate(powerUp.rotation);
+            
+            if (powerUp.type === 'shield') {
+                ctx.strokeStyle = '#00ccff';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(0, 0, powerUp.radius, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.fillStyle = 'rgba(0, 204, 255, 0.2)';
+                ctx.fill();
+            } else if (powerUp.type === 'health') {
+                ctx.fillStyle = '#ff6b6b';
+                ctx.fillRect(-powerUp.radius / 2, -powerUp.radius * 1.5, powerUp.radius, powerUp.radius * 3);
+                ctx.fillRect(-powerUp.radius * 1.5, -powerUp.radius / 2, powerUp.radius * 3, powerUp.radius);
+            }
+            ctx.restore();
+        }
+
+        function drawBall() {
+            // Draw Kirby
+            const r = player.radius;
+            
+            // Body - pink circle
+            ctx.fillStyle = '#FFB6C1';
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, r, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // Body outline
+            ctx.strokeStyle = '#FF69B4';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            
+            // Eyes
+            ctx.fillStyle = '#000';
+            ctx.beginPath();
+            ctx.arc(player.x - r * 0.35, player.y - r * 0.2, r * 0.15, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(player.x + r * 0.35, player.y - r * 0.2, r * 0.15, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // Eye shine
+            ctx.fillStyle = '#fff';
+            ctx.beginPath();
+            ctx.arc(player.x - r * 0.3, player.y - r * 0.25, r * 0.05, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(player.x + r * 0.4, player.y - r * 0.25, r * 0.05, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // Smile
+            ctx.strokeStyle = '#000';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(player.x, player.y + r * 0.1, r * 0.25, 0, Math.PI);
+            ctx.stroke();
+            
+            // Cheeks
+            ctx.fillStyle = 'rgba(255, 105, 180, 0.6)';
+            ctx.beginPath();
+            ctx.arc(player.x - r * 0.5, player.y, r * 0.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(player.x + r * 0.5, player.y, r * 0.2, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        function drawSpike(spike) {
+            // Draw spike with point facing downward
+            ctx.fillStyle = spike.color;
+            ctx.beginPath();
+            ctx.moveTo(spike.x - spike.width / 2, spike.y);
+            ctx.lineTo(spike.x + spike.width / 2, spike.y);
+            ctx.lineTo(spike.x, spike.y + spike.height);
+            ctx.closePath();
+            ctx.fill();
+
+            // Highlight for shine effect
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            ctx.beginPath();
+            ctx.moveTo(spike.x, spike.y + spike.height / 3);
+            ctx.lineTo(spike.x - spike.width / 3, spike.y);
+            ctx.lineTo(spike.x + spike.width / 3, spike.y);
+            ctx.closePath();
+            ctx.fill();
+
+            // Glow
+            ctx.strokeStyle = spike.color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(spike.x - spike.width / 2, spike.y);
+            ctx.lineTo(spike.x, spike.y + spike.height);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.moveTo(spike.x + spike.width / 2, spike.y);
+            ctx.lineTo(spike.x, spike.y + spike.height);
+            ctx.stroke();
+        }
+
+        function drawParticles() {
+            particles.forEach((p, index) => {
+                ctx.fillStyle = `${p.color}${Math.floor(p.life * 8).toString(16)}`;
+                ctx.fillRect(p.x, p.y, 3, 3);
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += 0.2;
+                p.life--;
+                if (p.life <= 0) {
+                    particles.splice(index, 1);
+                }
+            });
+        }
+
+        function isColliding(circle, triangle) {
+            const dx = circle.x - Math.max(triangle.x - triangle.width / 2, 
+                                         Math.min(circle.x, triangle.x + triangle.width / 2));
+            const dy = circle.y - Math.max(triangle.y, 
+                                         Math.min(circle.y, triangle.y + triangle.height));
+            return (dx * dx + dy * dy) < (circle.radius * circle.radius);
+        }
+
+        function updatePlayer() {
+            if (gameState !== STATE.PLAYING) return;
+
+            if (keys['ArrowLeft'] || keys['a'] || keys['A']) {
+                player.velocityX = -player.speed;
+            } else if (keys['ArrowRight'] || keys['d'] || keys['D']) {
+                player.velocityX = player.speed;
+            } else {
+                player.velocityX = 0;
+            }
+
+            player.x += player.velocityX;
+
+            if (player.x - player.radius < 0) player.x = player.radius;
+            if (player.x + player.radius > canvas.width) player.x = canvas.width - player.radius;
+
+            player.y = canvas.height - 60;
+        }
+
+        function updateSpikes() {
+            spikeCounter++;
+            const settings = getDifficultySettings();
+
+            if (spikeCounter > settings.spawnRate) {
+                spawnSpike();
+                spikeCounter = 0;
+            }
+
+            spikes.forEach((spike, index) => {
+                spike.y += spike.velocity;
+
+                if (isColliding(player, spike)) {
+                    player.health -= 25;
+                    createParticles(player.x, player.y, 8);
+                    spikes.splice(index, 1);
+                    comboCount = 0; // Reset combo on hit
+                    return;
+                }
+
+                if (spike.y > canvas.height) {
+                    spikes.splice(index, 1);
+                    const multiplier = 1 + (comboCount * 0.1);
+                    score += Math.floor(10 * multiplier * level);
+                    comboCount++;
+                    
+                    if (score > 0 && score % 300 === 0 && score % 600 !== 0) {
+                        levelUp();
+                    }
+                }
+            });
+
+            // Update power-ups
+            powerUps.forEach((powerUp, index) => {
+                powerUp.y += powerUp.velocity;
+                powerUp.rotation += 0.05;
+
+                const dx = player.x - powerUp.x;
+                const dy = player.y - powerUp.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                if (distance < player.radius + powerUp.radius) {
+                    if (powerUp.type === 'shield') {
+                        player.health = Math.min(player.maxHealth, player.health + 50);
+                    } else if (powerUp.type === 'health') {
+                        player.health = Math.min(player.maxHealth, player.health + 30);
+                    }
+                    createParticles(powerUp.x, powerUp.y, 12);
+                    powerUps.splice(index, 1);
+                }
+
+                if (powerUp.y > canvas.height) {
+                    powerUps.splice(index, 1);
+                }
+            });
+
+            document.getElementById('score').textContent = score;
+            document.getElementById('healthText').textContent = Math.max(0, Math.floor(player.health));
+            document.getElementById('comboCount').textContent = comboCount;
+            document.getElementById('multiplier').textContent = (1 + (comboCount * 0.1)).toFixed(1);
+            
+            const healthPercent = (player.health / player.maxHealth) * 100;
+            document.getElementById('healthFill').style.width = healthPercent + '%';
+
+            if (player.health <= 0) {
+                gameState = STATE.GAME_OVER;
+                if (score > highScore) {
+                    highScore = score;
+                    localStorage.setItem('spikeGameHighScore', highScore);
+                    document.getElementById('bestScore').textContent = highScore;
+                }
+                document.getElementById('finalScore').textContent = score;
+                document.getElementById('gameOverScreen').style.display = 'block';
+            }
+        }
+
+        function levelUp() {
+            gameState = STATE.LEVEL_UP;
+            level++;
+            document.getElementById('levelNum').textContent = level;
+            document.getElementById('levelUpScreen').style.display = 'block';
+        }
+
+        function draw() {
+            // Clear canvas with starry night sky
+            const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            gradient.addColorStop(0, '#000814');
+            gradient.addColorStop(1, '#001d3d');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw stars
+            ctx.fillStyle = '#fff';
+            for (let i = 0; i < 100; i++) {
+                const x = (i * 73) % canvas.width;
+                const y = (i * 137) % canvas.height;
+                const size = Math.sin(i) * 1.5 + 1.5;
+                ctx.fillRect(x, y, size, size);
+            }
+
+            // Draw center line
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([10, 10]);
+            ctx.beginPath();
+            ctx.moveTo(canvas.width / 2, 0);
+            ctx.lineTo(canvas.width / 2, canvas.height);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            spikes.forEach(drawSpike);
+            powerUps.forEach(drawPowerUp);
+            drawParticles();
+            drawBall();
+        }
+
+        function gameLoop() {
+            updatePlayer();
+            updateSpikes();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        function restart() {
+            gameState = STATE.PLAYING;
+            score = 0;
+            level = 1;
+            spikeCounter = 0;
+            comboCount = 0;
+            player.health = player.maxHealth;
+            player.x = canvas.width / 2;
+            spikes = [];
+            powerUps = [];
+            particles = [];
+            document.getElementById('gameOverScreen').style.display = 'none';
+            document.getElementById('levelUpScreen').style.display = 'none';
+            document.getElementById('level').textContent = level;
+            document.getElementById('bestScore').textContent = highScore;
+        }
+
+        function continueAfterLevelUp() {
+            gameState = STATE.PLAYING;
+            spikeCounter = 0;
+            comboCount = 0;
+            spikes = [];
+            powerUps = [];
+            particles = [];
+            player.health = Math.min(player.maxHealth, player.health + 20);
+            document.getElementById('levelUpScreen').style.display = 'none';
+            document.getElementById('level').textContent = level;
+        }
+
+        window.addEventListener('keydown', e => {
+            keys[e.key] = true;
+            
+            if (e.key === ' ' || e.key === 'Enter') {
+                e.preventDefault();
+                if (gameState === STATE.GAME_OVER) {
+                    restart();
+                } else if (gameState === STATE.LEVEL_UP) {
+                    continueAfterLevelUp();
+                }
+            }
+        });
+
+        window.addEventListener('keyup', e => {
+            keys[e.key] = false;
+        });
+
+        document.getElementById('restartBtn').addEventListener('click', () => {
+            if (gameState === STATE.GAME_OVER) {
+                restart();
+            } else if (gameState === STATE.LEVEL_UP) {
+                continueAfterLevelUp();
+            }
+        });
+
+        window.addEventListener('resize', () => {
+            canvas.width = window.innerWidth * 0.35;
+            canvas.height = window.innerHeight * 0.35;
+        });
+
+        // Load high score on startup
+        document.getElementById('bestScore').textContent = highScore;
+
+        gameLoop();
+    </script>
+</body>
+</html>

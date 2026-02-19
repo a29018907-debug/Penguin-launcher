@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Cat Dash — Cross the Road</title>
+  <style>
+    :root{--bg:#081229;--ui:#ffd166;--accent:#06d6a0}
+    html,body{height:100%;margin:0;background:linear-gradient(#02102a,#04122e);color:var(--ui);font-family:Segoe UI,Roboto,Arial}
+    #game{width:100%;height:100vh;display:flex;align-items:center;justify-content:center}
+    canvas{background:linear-gradient(#0b2540,#062737);border:6px solid #0ff;display:block;box-shadow:0 8px 30px rgba(0,0,0,0.6)}
+
+    #hud{position:absolute;top:12px;left:12px;color:var(--ui);font-weight:700;text-shadow:0 0 8px rgba(255,209,102,0.2)}
+    #hud .row{margin-bottom:6px}
+    #centerMsg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.5);padding:18px 24px;border-radius:12px;display:none;border:2px solid rgba(255,209,102,0.2)}
+    #controls{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);color:#90e0ef;font-size:13px}
+    button{background:var(--accent);border:none;color:#002; padding:10px 14px;border-radius:8px;cursor:pointer;font-weight:700}
+    @media (max-width:600px){canvas{width:92vw;height:64vh}}
+  </style>
+</head>
+<body>
+  <div id="game">
+    <canvas id="c"></canvas>
+    <div id="hud">
+      <div class="row">Score: <span id="score">0</span> &nbsp;|&nbsp; Best: <span id="best">0</span></div>
+      <div class="row">Level: <span id="level">1</span> &nbsp;|&nbsp; Crossings: <span id="cross">0</span></div>
+    </div>
+    <div id="centerMsg">
+      <h2 style="margin:0 0 6px 0">Cat Dash</h2>
+      <div style="margin-bottom:10px">Use Arrow Keys or WASD to move — help the cat cross endlessly!</div>
+      <div style="display:flex;gap:10px;justify-content:center"><button id="startBtn">Start</button><button id="restartBtn" style="display:none">Restart</button></div>
+    </div>
+    <div id="controls">Difficulty: Medium — continuous map, fewer trucks, gentler spawn rate</div>
+  </div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+function resize(){
+  canvas.width = Math.floor(720 * DPR);
+  canvas.height = Math.floor(480 * DPR);
+  canvas.style.width = '720px';
+  canvas.style.height = '480px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Game vars
+let running = false;
+let last = 0;
+let score = 0;
+let best = +localStorage.getItem('catDashBest') || 0;
+let crossings = 0;
+let level = 1;
+let lanes = []; // will be created
+const laneCount = 7; // lanes of traffic
+const laneHeight = 48;
+const roadTop = 60; // distance from top to first lane
+const playerStart = {x: canvas.width/2/ DPR, y: canvas.height/ DPR - 34};
+
+const player = {
+  x: playerStart.x,
+  y: playerStart.y,
+  w: 28,
+  h: 28,
+  speed: 160, // pixels per second
+  color: '#FFD166'
+};
+
+const keys = {};
+window.addEventListener('keydown', e=>{keys[e.key]=true});
+window.addEventListener('keyup', e=>{keys[e.key]=false});
+
+const BUFFER_COUNT = 4; // keep lanes buffered above the view (more lookahead so lanes appear earlier)
+function makeLanes(){
+  lanes = [];
+  for(let i = -BUFFER_COUNT; i < laneCount; i++){
+    const y = roadTop + i * (laneHeight + 6);
+    const dir = i % 2 === 0 ? 1 : -1; // alternating directions
+    const lane = {y, dir, cars: [], spawnTimer: 0, spawnInterval: getSpawnInterval(), speedBase: getBaseSpeed()};
+    lanes.push(lane);
+    // Pre-populate lanes that are visible or just above so player can't exploit empty lanes
+    populateLane(lane, 3 + Math.floor(Math.random() * 2)); // 3-4 cars per lane initially for better visibility
+  }
+} 
+
+function getSpawnInterval(){
+  // base spawn interval in seconds; decreases slowly with level (easier overall)
+  return Math.max(1.1 - level*0.02, 0.5) + Math.random()*0.6;
+}
+function getBaseSpeed(){
+  // slightly slower vehicles and less variability for easier gameplay
+  return 60 + level * 8 + Math.random()*20; // pixels per second
+}
+
+function spawnCar(lane){
+  // random width (truck vs car), fewer trucks to ease difficulty
+  const isTruck = Math.random() < Math.min(0.04 + level*0.008, 0.12);
+  const w = isTruck ? (70 + Math.random()*60) : (36 + Math.random()*24);
+  const h = laneHeight - 10;
+  const dir = lane.dir;
+  const x = dir === 1 ? -w - 10 : canvas.width / DPR + 10;
+  const speed = lane.speedBase * (1 + Math.random()*0.25);
+  // place offscreen initially, so overlap is unlikely; still, check quickly
+  if(canPlaceCar(lane, x, w)){
+    lane.cars.push({x,y:lane.y + 6,w,h,dir,speed,color: isTruck ? '#6c5ce7' : '#ff6b6b'});
+  }
+}
+
+// helper: check if a car fits in lane without overlapping existing cars (with a safety gap)
+function canPlaceCar(lane, x, w, gap = 18){
+  for(const c of lane.cars){
+    if(!(x + w + gap < c.x || x > c.x + c.w + gap)) return false;
+  }
+  return true;
+}
+
+// Populate a lane with cars positioned across or slightly off-screen so new lanes are dangerous immediately
+function populateLane(lane, count = 3){
+  const margin = 360; // bigger margin so cars can already be well into upcoming lanes
+  let attempts = 0;
+  for(let placed = 0; placed < count && attempts < count * 10; attempts++){
+    const isTruck = Math.random() < Math.min(0.04 + level*0.008, 0.12);
+    const w = isTruck ? (70 + Math.random()*60) : (36 + Math.random()*24);
+    const h = laneHeight - 10;
+    const speed = lane.speedBase * (0.9 + Math.random()*0.4);
+    const x = Math.random() * ((canvas.width/ DPR) + margin*2) - margin; // anywhere slightly offscreen to in-view
+    if(canPlaceCar(lane, x, w)){
+      lane.cars.push({x,y:lane.y + 6,w,h,dir:lane.dir,speed,color: isTruck ? '#6c5ce7' : '#ff6b6b'});
+      placed++;
+    }
+  }
+}
+
+// Ensure there are at least BUFFER_COUNT lanes above the visible road; generate and populate if needed
+function ensureTopBuffer(){
+  const shift = laneHeight + 6;
+  let aboveCount = lanes.filter(l => l.y < roadTop).length;
+  while(aboveCount < BUFFER_COUNT){
+    const topY = (lanes.length? lanes[0].y : roadTop) - shift;
+    const dir = Math.random() > 0.5 ? 1 : -1;
+    const newLane = {y: topY, dir, cars: [], spawnTimer: 0, spawnInterval: getSpawnInterval(), speedBase: getBaseSpeed()};
+    populateLane(newLane, 2 + Math.floor(Math.random()*2));
+    lanes.unshift(newLane);
+    aboveCount++;
+  }
+}
+
+function update(dt){
+  if(!running) return;
+  // player movement
+  const moveX = ((keys.ArrowRight||keys.d||keys.D)?1:0) - ((keys.ArrowLeft||keys.a||keys.A)?1:0);
+  const moveY = ((keys.ArrowDown||keys.s||keys.S)?1:0) - ((keys.ArrowUp||keys.w||keys.W)?1:0);
+  player.x += moveX * player.speed * dt;
+  player.y += moveY * player.speed * dt;
+  // bounds
+  player.x = Math.max(8, Math.min((canvas.width/ DPR)-8 - player.w, player.x));
+  player.y = Math.max(8, Math.min((canvas.height/ DPR)-8 - player.h, player.y));
+
+  // If player is within SIX lanes of the top, ensure lanes ahead are pre-generated for more visibility
+  const tileShift = laneHeight + 6;
+  if(player.y < roadTop + tileShift * 6){
+    ensureTopBuffer();
+  }
+
+  // lanes & cars
+  lanes.forEach((lane, idx)=>{
+    lane.spawnTimer += dt;
+    if(lane.spawnTimer > lane.spawnInterval){
+      // spawn and sometimes spawn a second car (less frequent)
+      spawnCar(lane);
+      if(Math.random()<0.08 + level*0.005){ spawnCar(lane); }
+      lane.spawnTimer = 0;
+      lane.spawnInterval = getSpawnInterval();
+      // gently increase lane speed over time (smaller increments)
+      lane.speedBase += level*0.005;
+    }
+
+    for(let i = lane.cars.length -1; i>=0; i--){
+      const car = lane.cars[i];
+      car.x += car.dir * car.speed * dt;
+      // remove offscreen
+      if(car.dir===1 && car.x > (canvas.width/ DPR) + 120) lane.cars.splice(i,1);
+      if(car.dir===-1 && car.x + car.w < -120) lane.cars.splice(i,1);
+      // collision test
+      if(overlap(player.x, player.y, player.w, player.h, car.x, car.y, car.w, car.h)){
+        // hit
+        endGame();
+      }
+    }
+  });
+
+  // scoring: small per second + bonus for crossing
+  score += dt * (1 + level*0.5);
+  document.getElementById('score').textContent = Math.floor(score);
+}
+
+function overlap(ax,ay,aw,ah,bx,by,bw,bh){
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+function draw(){
+  ctx.clearRect(0,0,canvas.width/ DPR, canvas.height/ DPR);
+  // sky and grass
+  ctx.fillStyle = '#0e3b33';
+  ctx.fillRect(0,0, canvas.width/ DPR, roadTop-10);
+  ctx.fillStyle = '#18332f';
+  ctx.fillRect(0, roadTop-10, canvas.width/ DPR, (laneCount)*(laneHeight+6) + 40);
+
+  // lanes stripes
+  ctx.fillStyle = '#111';
+  lanes.forEach((lane, i)=>{
+    ctx.fillStyle = i%2===0 ? '#0d2530' : '#081a23';
+    ctx.fillRect(0, lane.y, canvas.width/ DPR, laneHeight);
+    // dashed lines
+    ctx.strokeStyle = '#ffd'; ctx.lineWidth = 2; ctx.setLineDash([20,20]);
+    ctx.beginPath(); ctx.moveTo(0, lane.y + laneHeight/2); ctx.lineTo(canvas.width/ DPR, lane.y + laneHeight/2); ctx.stroke(); ctx.setLineDash([]);
+  });
+
+  // draw cars
+  lanes.forEach(lane=>{
+    lane.cars.forEach(car=>{ drawCar(car); });
+  });
+
+// draw a nicer car with rounded body, windows and wheels
+function roundRect(ctx, x, y, w, h, r){
+  const rr = Math.min(r, h/2, w/2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function drawCar(car){
+  const x = car.x, y = car.y, w = car.w, h = car.h;
+  // body
+  ctx.fillStyle = car.color;
+  roundRect(ctx, x, y, w, h, Math.min(8, h*0.2));
+  ctx.fill();
+  // highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  roundRect(ctx, x + 4, y + 4, w - 8, Math.max(6, h*0.25), Math.min(6, h*0.18));
+  ctx.fill();
+  // windows
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  const winW = Math.max(12, Math.min(24, w - 20));
+  const winX = car.dir === 1 ? x + 8 : x + w - 8 - winW;
+  ctx.fillRect(winX, y + 6, winW, Math.max(8, h*0.35));
+  // wheels
+  const wheelRadius = Math.min(8, Math.floor(h/3));
+  ctx.fillStyle = '#111';
+  ctx.beginPath(); ctx.arc(x + 12, y + h + 2, wheelRadius, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + w - 12, y + h + 2, wheelRadius, 0, Math.PI*2); ctx.fill();
+}
+
+  // draw player cat (simple)
+  drawCat(player.x + player.w/2, player.y + player.h/2, player.w, player.h);
+}
+
+function drawCat(cx, cy, w, h){
+  // body
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath(); ctx.ellipse(cx, cy, w*0.6, h*0.6, 0,0,Math.PI*2); ctx.fill();
+  // ears
+  ctx.fillStyle = '#ffb703';
+  ctx.beginPath(); ctx.moveTo(cx - w*0.35, cy - h*0.5); ctx.lineTo(cx - w*0.5, cy - h*0.9); ctx.lineTo(cx - w*0.1, cy - h*0.6); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx + w*0.35, cy - h*0.5); ctx.lineTo(cx + w*0.5, cy - h*0.9); ctx.lineTo(cx + w*0.1, cy - h*0.6); ctx.fill();
+  // eyes
+  ctx.fillStyle = '#111'; ctx.fillRect(cx - 6, cy - 4, 4, 6); ctx.fillRect(cx + 2, cy - 4, 4, 6);
+  // tail
+  ctx.fillStyle = '#ffd166'; ctx.fillRect(cx + w*0.5, cy - 4, w*0.6, 6);
+}
+
+function startGame(){
+  console.log('startGame called');
+  score = 0; crossings = 0; level = 1; document.getElementById('level').textContent = level; document.getElementById('cross').textContent = crossings;
+  try {
+    makeLanes();
+    if (typeof resetPlayer === 'function') {
+      resetPlayer();
+    } else {
+      // fallback in case resetPlayer isn't defined (prevents crash)
+      console.warn('resetPlayer not found — using fallback to set player position');
+      player.x = playerStart.x;
+      player.y = playerStart.y;
+    }
+    running = true;
+    document.getElementById('centerMsg').style.display='none';
+    last = performance.now();
+    loop(last);
+  } catch (err) {
+    console.error('Error in startGame:', err);
+    document.getElementById('centerMsg').style.display='block';
+    const msgDiv = document.getElementById('centerMsg').querySelector('div');
+    if (msgDiv) msgDiv.textContent = 'Start failed: ' + (err && err.message ? err.message : String(err));
+    running = false;
+  }
+}
+
+function endGame(){
+  running = false; document.getElementById('centerMsg').style.display='block'; document.getElementById('startBtn').style.display='none';
+  document.getElementById('restartBtn').style.display='inline-block';
+  if(Math.floor(score) > best){ best = Math.floor(score); localStorage.setItem('catDashBest', best); }
+  document.getElementById('best').textContent = best;
+}
+
+// When player reaches top area, count crossing and shift map down so the world continues (no reset)
+function checkCrossings(){
+  if(player.y < roadTop - 10){ // crossed top
+    crossings++;
+    document.getElementById('cross').textContent = crossings;
+    score += 60 + level*10; // crossing bonus (slightly adjusted)
+    // increase difficulty every 4 crossings (slower ramp)
+    if(crossings % 4 === 0){ level++; document.getElementById('level').textContent = level; }
+
+    // Shift all lanes and their cars down by one lane so the map scrolls continuously
+    const shift = laneHeight + 6;
+    lanes.forEach((lane) => { lane.y += shift; lane.cars.forEach(car => car.y += shift); });
+
+    // Remove lanes that moved off the bottom
+    lanes = lanes.filter(lane => lane.y < (canvas.height/ DPR) + laneHeight);
+
+    // Add a new lane at the top with fresh parameters and populate it so it's not empty
+    const topY = roadTop - (laneHeight + 6);
+    const dir = Math.random() > 0.5 ? 1 : -1;
+    const newLane = {y: topY, dir, cars: [], spawnTimer: 0, spawnInterval: getSpawnInterval(), speedBase: getBaseSpeed()};
+    populateLane(newLane, 2 + Math.floor(Math.random() * 2)); // ensure 2-3 cars immediately
+    lanes.unshift(newLane);
+
+    // Nudge player down slightly to keep them on-screen (no full reset)
+    player.y += shift;
+    if(player.y > (canvas.height/ DPR) - 40) player.y = (canvas.height/ DPR) - 40;
+  }
+} 
+
+// main loop
+function loop(t){
+  if(!running) return;
+  const dt = Math.min((t-last)/1000, 0.05); last = t;
+  update(dt);
+  draw();
+  checkCrossings();
+  // gentle difficulty bump over time
+  if(Math.random() < 0.01 + level*0.001){ lanes.forEach(l=> l.speedBase += 0.01); }
+  requestAnimationFrame(loop);
+}
+
+// UI hooks
+document.getElementById('startBtn').addEventListener('click', ()=>{ 
+  try {
+    console.log('Start button clicked');
+    const msgDiv = document.getElementById('centerMsg').querySelector('div');
+    if (msgDiv) msgDiv.textContent = 'Starting...';
+    startGame();
+    document.getElementById('startBtn').style.display='none';
+  } catch (err) {
+    console.error(err);
+    document.getElementById('centerMsg').style.display='block';
+    const msgDiv = document.getElementById('centerMsg').querySelector('div');
+    if (msgDiv) msgDiv.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+  }
+});
+
+document.getElementById('restartBtn').addEventListener('click', ()=>{ 
+  try {
+    startGame();
+    document.getElementById('restartBtn').style.display='none';
+    document.getElementById('startBtn').style.display='none';
+  } catch (err) {
+    console.error(err);
+    document.getElementById('centerMsg').style.display='block';
+    const msgDiv = document.getElementById('centerMsg').querySelector('div');
+    if (msgDiv) msgDiv.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+  }
+});
+
+// show best
+document.getElementById('best').textContent = best;
+
+// Global error handler to surface unexpected errors on the UI
+window.onerror = function(message, source, lineno, colno, err) {
+  console.error('Global error:', message, source, lineno, colno, err);
+  document.getElementById('centerMsg').style.display = 'block';
+  const msgDiv = document.getElementById('centerMsg').querySelector('div');
+  if (msgDiv) msgDiv.textContent = 'Error: ' + message + ' (line ' + lineno + ')';
+  // show start button so user can retry after inspecting the message
+  const s = document.getElementById('startBtn'); if (s) s.style.display = 'inline-block';
+};
+
+// quick touch controls for mobile
+let touchStart = null;
+canvas.addEventListener('touchstart', e=>{ e.preventDefault(); touchStart = e.touches[0]; });
+canvas.addEventListener('touchend', e=>{ if(!touchStart) return; const touch = e.changedTouches[0]; const dx = touch.clientX - touchStart.clientX; const dy = touch.clientY - touchStart.clientY; if(Math.abs(dx) > Math.abs(dy)){ if(dx>20) player.x += 40; else player.x -= 40; } else { if(dy>20) player.y += 40; else player.y -= 40; } touchStart=null; });
+
+// start visible
+document.getElementById('centerMsg').style.display='block';
+</script>
+</body>
+</html>

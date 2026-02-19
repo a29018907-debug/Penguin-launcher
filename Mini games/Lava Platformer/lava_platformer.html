@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lava Run — Platformer</title>
+  <style>
+    :root{--bg:#0b1320;--ui:#ffd166;--lava:#ff5c33;--plat:#264653}
+    html,body{height:100%;margin:0;background:linear-gradient(#061226,#081827);font-family:Inter,Segoe UI,Arial;color:#fff}
+    #wrap{height:100vh;display:flex;align-items:center;justify-content:center}
+    canvas{background:none;border:6px solid rgba(255,209,102,0.06);box-shadow:0 12px 60px rgba(0,0,0,0.6)}
+    #hud{position:absolute;top:12px;left:12px;color:var(--ui);font-weight:700}
+    #hud div{margin-bottom:6px}
+    #center{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.5);padding:18px;border-radius:10px;text-align:center;display:none}
+    button{background:var(--ui);border:none;padding:10px 14px;border-radius:8px;cursor:pointer}
+    #controls{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);color:#fff;opacity:0.9}
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game" width="900" height="540"></canvas>
+    <div id="hud">
+      <div>Level: <span id="level">1</span> &nbsp;|&nbsp; Lives: <span id="lives">3</span></div>
+      <div>Score (distance): <span id="score">0</span> &nbsp;|&nbsp; Best Level: <span id="best">0</span></div>
+    </div>
+    <div id="center">
+      <h2 style="margin:0 0 8px 0">Lava Run</h2>
+      <div style="margin-bottom:12px">Jump across platforms, avoid spikes and don't fall into lava. Reach the goal to advance.</div>
+      <div style="display:flex;gap:10px;justify-content:center"><button id="start">Start</button><button id="restart" style="display:none">Restart</button></div>
+    </div>
+    <div id="controls">Controls: Arrow Keys or A/D to move, Space/W/Up to jump</div>
+  </div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// Game state
+let running = false;
+let last = 0;
+let level = 1;
+let lives = 3;
+let score = 0;
+let bestLevel = parseInt(localStorage.getItem('lavaBest') || '0', 10) || 0;
+let platforms = [];
+let spikes = [];
+let goal = null;
+let lavaY = H - 60;
+
+// Player
+const player = {
+  x: 80, y: H - 150,
+  w: 28, h: 48,
+  vx: 0, vy: 0,
+  speed: 220,
+  jump: -460,
+  onGround: false
+};
+
+const gravity = 1500;
+
+// Controls
+const keys = {};
+window.addEventListener('keydown', e => keys[e.key] = true);
+window.addEventListener('keyup', e => keys[e.key] = false);
+
+// Level generation parameters
+function genLevel(lvl){
+  platforms = [];
+  spikes = [];
+  let minGap = Math.max(60 - Math.floor(lvl*2), 36); // make base easier
+  let maxGap = Math.max(200 - lvl*6, 90);
+  const minY = 180; const maxY = H - 140;
+
+  // density adjustment: more platforms on early levels, fewer as level increases
+  if(lvl <= 3){
+    const earlyFactor = lvl === 1 ? 0.6 : (lvl === 2 ? 0.72 : 0.84);
+    minGap = Math.max(24, Math.floor(minGap * earlyFactor));
+    maxGap = Math.max(48, Math.floor(maxGap * earlyFactor));
+  } else {
+    const scale = Math.min(1.6, 1 + (lvl - 3) * 0.06);
+    minGap = Math.floor(minGap * scale);
+    maxGap = Math.floor(maxGap * scale);
+  }
+
+  // start platform
+  platforms.push({x: 20, y: H - 100, w: 220, h: 20});
+
+  // slight global ease: reduce min gap a little to avoid impossible spacing
+  minGap = Math.max(16, minGap - 8);
+
+  // increase min gap slightly for spacing and difficulty growth
+  if(lvl > 3){ const extra = Math.min(36, (lvl - 3) * 4); minGap += extra; maxGap += extra; }
+
+  // fixed platform count: always spawn 8 platforms per level
+  const targetPlat = 8;
+  const spacingMargin = Math.max(10, Math.floor(minGap / 2));
+
+  // helper to check overlap with a safety margin
+  function overlapsAny(nxCandidate, ww){
+    for(const pp of platforms){
+      if(!(nxCandidate + ww + spacingMargin <= pp.x || nxCandidate >= pp.x + pp.w + spacingMargin)) return true;
+    }
+    return false;
+  }
+
+  // Build platforms in three bands: 4 near start, 2 middle, 2 near end
+  const bandSpec = [
+    {count:4, minX: 20, maxX: Math.floor(W * 0.35)},
+    {count:2, minX: Math.floor(W * 0.33), maxX: Math.floor(W * 0.66)},
+    {count:2, minX: Math.floor(W * 0.6), maxX: W - 140}
+  ];
+
+  // helper already defined above (overlapsAny), reuse it but ensure spacingMargin exists
+  function overlapsAnyLocal(nxCandidate, ww){
+    for(const pp of platforms){
+      if(!(nxCandidate + ww + spacingMargin <= pp.x || nxCandidate >= pp.x + pp.w + spacingMargin)) return true;
+    }
+    return false;
+  }
+
+  for(const band of bandSpec){
+    let placed = 0; let bandAttempts = 0;
+    while(placed < band.count && bandAttempts < 160){
+      bandAttempts++;
+
+      const w = rand(60, Math.max(120 - Math.floor(lvl*2), 54));
+      let nx = rand(band.minX, Math.max(band.minX + 8, band.maxX - w));
+      let y = clamp(rand(minY, maxY) - lvl*3 + rand(-12,12), 120, H - 120);
+
+      // try to flow from previous platform if present
+      const prev = platforms[platforms.length - 1];
+      if(prev && Math.random() < 0.8){
+        const idealX = prev.x + prev.w + Math.floor(minGap);
+        nx = clamp(idealX + rand(-12,12), band.minX, Math.max(band.minX + 8, band.maxX - w));
+      }
+
+      // avoid overlap
+      let overlapAttempts = 0;
+      while(overlapsAnyLocal(nx, w) && overlapAttempts < 12){
+        nx = clamp(nx + rand(spacingMargin, spacingMargin + 18), band.minX, Math.max(band.minX + 8, band.maxX - w));
+        overlapAttempts++;
+      }
+      if(overlapsAnyLocal(nx, w)) continue;
+
+      // reachability check vs prev
+      if(prev){
+        let hGap = nx >= prev.x ? Math.max(0, nx - (prev.x + prev.w)) : Math.max(0, prev.x - (nx + w));
+        const startY = prev.y - player.h;
+        let targetY = y - player.h;
+        let dy = targetY - startY;
+        const vy0 = player.jump; const g = gravity;
+        let D = vy0*vy0 + 2 * g * dy; let maxH = 0;
+        if(D > 0){ const t = (-vy0 + Math.sqrt(D)) / g; maxH = Math.floor(player.speed * t * 0.98); }
+
+        let reachAttempts = 0;
+        while((D <= 0 || maxH < Math.max(hGap - 6, minGap)) && reachAttempts < 28){
+          y = clamp(y + 12, 120, H - 100);
+          nx = clamp(nx + (hGap > 0 ? -Math.min(12, Math.floor(hGap*0.3)) : 6), band.minX, Math.max(band.minX + 8, band.maxX - w));
+          hGap = nx >= prev.x ? Math.max(0, nx - (prev.x + prev.w)) : Math.max(0, prev.x - (nx + w));
+          dy = (y - player.h) - startY;
+          D = vy0*vy0 + 2 * g * dy;
+          if(D > 0){ const t = (-vy0 + Math.sqrt(D)) / g; maxH = Math.floor(player.speed * t * 0.98); }
+          reachAttempts++;
+        }
+
+        if(D <= 0 || maxH < Math.max(minGap + 6, hGap - 6)){
+          // snap safely tight to prev
+          nx = clamp(prev.x + prev.w + minGap, band.minX, Math.max(band.minX + 8, band.maxX - w));
+          y = clamp(prev.y + 12, 120, H - 100);
+          if(overlapsAnyLocal(nx, w)) continue;
+        }
+      }
+
+      // final safety overlap check
+      if(overlapsAnyLocal(nx, w)) continue;
+
+      // place platform
+      platforms.push({x: nx, y, w, h:20});
+
+      // spikes: central region only and scale with level
+      const spikeChance = Math.min(0.12 + lvl * 0.08, 0.95);
+      if(Math.random() < spikeChance && w > 64){
+        const spikeW = 24;
+        const leftBound = nx + Math.floor(w * 0.33);
+        const rightBound = nx + Math.floor(w * 0.67);
+        if(rightBound - leftBound >= spikeW + 4){ const cx = rand(leftBound, rightBound - spikeW); spikes.push({x: cx, y: y - 8, w: spikeW, h: 16}); }
+      }
+
+      placed++;
+    }
+  }
+
+  // goal platform and flag
+  goal = {x: W - 140, y: H - 160 - Math.max(0, lvl*2), w: 100, h: 20};
+  platforms.push(goal);
+
+  // ensure the gap to the goal is reachable; if not, add a small bridging platform
+  const lastPlat = platforms[platforms.length - 2];
+  if(lastPlat){
+    const gapToGoal = goal.x - (lastPlat.x + lastPlat.w);
+    const startY = lastPlat.y - player.h;
+    const targetY = goal.y - player.h;
+    const Dg = player.jump*player.jump + 2 * gravity * (targetY - startY);
+    let maxReach = 0;
+    if(Dg > 0){ const t = (-player.jump + Math.sqrt(Dg)) / gravity; maxReach = Math.floor(player.speed * t * 0.95); }
+    if(maxReach <= 0 || gapToGoal > Math.max(0, maxReach - 12)){
+      const nx = lastPlat.x + lastPlat.w + Math.min(Math.max(minGap, Math.floor(Math.min(gapToGoal/2, 80))), 80);
+      const ny = clamp(lastPlat.y + 14, 120, H - 100);
+      platforms.splice(platforms.length - 1, 0, {x: nx, y: ny, w: 70, h: 20});
+    }
+  }
+
+  // lava resets a bit lower each level and rises faster
+  lavaY = H - Math.max(60 - lvl*2, 20);
+}
+
+function rand(a,b){return Math.floor(Math.random()*(b-a+1))+a}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+
+function update(dt){
+  if(!running) return;
+  // input
+  let move = 0;
+  if(keys.ArrowLeft || keys.a || keys.A) move = -1;
+  if(keys.ArrowRight || keys.d || keys.D) move = 1;
+  player.vx = move * player.speed;
+
+  // jump
+  if((keys.Space || keys.W || keys.w || keys.ArrowUp) && player.onGround){ player.vy = player.jump; player.onGround = false; }
+
+  // physics
+  player.vy += gravity * dt;
+  player.x += player.vx * dt;
+  player.y += player.vy * dt;
+
+  // collisions with platforms (top-surface-only, improved hit detection)
+  player.onGround = false;
+  const prevY = player.y - player.vy * dt;
+  const prevFeet = prevY + player.h;
+  const feet = player.y + player.h;
+  for(const p of platforms){
+    // player's horizontal center should be mostly above the platform (avoid corner catches)
+    const pxLeft = p.x + 4;
+    const pxRight = p.x + p.w - 4;
+    const playerCenterX = player.x + player.w * 0.5;
+    if(playerCenterX > pxLeft && playerCenterX < pxRight){
+      // did we cross the top edge this frame while falling?
+      if(prevFeet <= p.y + 2 && feet >= p.y - 2 && player.vy >= 0){
+        // land on platform
+        player.y = p.y - player.h;
+        player.vy = 0;
+        player.onGround = true;
+      }
+    }
+  }
+
+  // simple world bounds
+  if(player.x < 0) player.x = 0;
+  if(player.x + player.w > W) player.x = W - player.w;
+
+  // spike collision
+  for(const s of spikes){
+    if(rectOverlap(player.x, player.y, player.w, player.h, s.x, s.y, s.w, s.h)){
+      hitSpike();
+    }
+  }
+
+  // lava
+  // lava rises slowly; speed increases with level and over time
+  const lavaRiseBase = 8 + level * 2; // px per second
+  lavaY -= lavaRiseBase * dt * 0.1; // small upward adjustment to make it feel alive
+  // if player touches lava
+  if(player.y + player.h > lavaY){
+    fallInLava();
+  }
+
+  // reached goal
+  if(player.x + player.w > goal.x && player.x < goal.x + goal.w && player.y + player.h <= goal.y + 5){
+    advanceLevel();
+  }
+
+  // score = distance progressed (x position) + level bonus
+  score = Math.max(score, Math.floor(player.x) + (level-1)*200);
+  document.getElementById('score').textContent = score;
+}
+
+function rectOverlap(ax,ay,aw,ah,bx,by,bw,bh){ return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by; }
+
+function hitSpike(){
+  // bounce the player back and reduce a life
+  if(!running) return;
+  lives -= 1; updateHUD();
+  shake(0.3);
+  if(lives <= 0){ gameOver(); }
+  else { // respawn at start of level
+    player.x = 40; player.y = H - 200; player.vx = 0; player.vy = 0;
+  }
+}
+
+function fallInLava(){
+  if(!running) return;
+  lives -= 1; updateHUD();
+  if(lives <= 0) { gameOver(); }
+  else { player.x = 40; player.y = H - 200; player.vx =0; player.vy =0; }
+}
+
+function shake(duration){ /* placeholder for screen shake - minimal effect for now */ }
+
+function advanceLevel(){
+  level += 1; document.getElementById('level').textContent = level; updateBest();
+  // small heal and move forward; generate harder level
+  lives = Math.min(lives + 1, 5);
+  genLevel(level);
+  // place player near start but slightly forward
+  player.x = 40; player.y = H - 200; player.vx = 0; player.vy = 0; updateHUD();
+}
+
+function gameOver(){
+  running = false; document.getElementById('center').style.display = 'block';
+  document.getElementById('center').querySelector('h2').textContent = 'Game Over';
+  document.getElementById('center').querySelector('div').textContent = 'You reached level ' + level + '. Best: ' + bestLevel;
+  document.getElementById('restart').style.display = 'inline-block';
+  updateBest();
+}
+
+function updateBest(){ if(level > bestLevel) { bestLevel = level; localStorage.setItem('lavaBest', bestLevel); } document.getElementById('best').textContent = bestLevel; }
+
+function updateHUD(){ document.getElementById('lives').textContent = lives; document.getElementById('level').textContent = level; }
+
+function drawBackground(){
+  // base cave + sky gradient
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#06050a');
+  g.addColorStop(0.35,'#170709');
+  g.addColorStop(0.7,'#2a0701');
+  g.addColorStop(1,'#1a0400');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+  // distant volcano silhouettes
+  ctx.fillStyle = '#0c0605';
+  ctx.beginPath(); ctx.moveTo(W*0.1, H*0.78); ctx.lineTo(W*0.34, H*0.36); ctx.lineTo(W*0.5, H*0.78); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(W*0.46, H*0.78); ctx.lineTo(W*0.66, H*0.3); ctx.lineTo(W*0.86, H*0.78); ctx.closePath(); ctx.fill();
+
+  // lava glow mid-ground
+  const lg = ctx.createLinearGradient(0, H - 220, 0, H);
+  lg.addColorStop(0, 'rgba(255,94,43,0.06)'); lg.addColorStop(1, 'rgba(255,94,43,0.45)');
+  ctx.fillStyle = lg; ctx.fillRect(0, H - 240, W, 240);
+
+  // cave opening overlay (rounded dark arch)
+  ctx.fillStyle = 'rgba(10,6,6,0.98)';
+  ctx.beginPath(); ctx.ellipse(W/2, -H*0.12, W*0.95, H*0.9, 0, 0, Math.PI*2); ctx.fill();
+
+  // stalactites (foreground)
+  ctx.fillStyle = '#120707';
+  for(let i=0;i<12;i++){
+    const sx = i * (W/12) + (i%2? -20: 10);
+    const sw = 30 + (i%4)*12;
+    const sh = 40 + (i%5)*18;
+    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx + sw*0.5, sh); ctx.lineTo(sx - sw*0.5, sh); ctx.closePath(); ctx.fill();
+  }
+
+  // embers/particles
+  for(let i=0;i<14;i++){
+    const ex = (i*73 + (Date.now()/30) % W) % W;
+    const ey = H - 40 - (i*3 % 64);
+    ctx.fillStyle = 'rgba(255,140,60,'+(0.25+Math.sin(Date.now()/300+i)/4)+')';
+    ctx.beginPath(); ctx.arc(ex, ey, 2 + (i%3), 0, Math.PI*2); ctx.fill();
+  }
+
+  // shine near lava surface
+  ctx.fillStyle = 'rgba(255,120,40,0.08)'; ctx.fillRect(0, H - 80, W, 80);
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // draw volcano cave background full-screen
+  drawBackground();
+
+  // platforms (brick style)
+  for(const p of platforms){ drawBrickPlatform(p); }
+
+  // spikes
+  for(const s of spikes){ drawSpike(s.x, s.y, s.w, s.h); }
+
+  // goal flag
+  ctx.fillStyle = '#fff'; ctx.fillRect(goal.x + goal.w - 8, goal.y - 36, 6, 36);
+  ctx.fillStyle = '#ffde59'; ctx.beginPath(); ctx.moveTo(goal.x + goal.w - 8, goal.y - 36); ctx.lineTo(goal.x + goal.w + 12, goal.y - 24); ctx.lineTo(goal.x + goal.w - 8, goal.y - 12); ctx.closePath(); ctx.fill();
+
+// draw platform as a brick-patterned block (stable layout)
+function drawBrickPlatform(p){
+  const x = p.x, y = p.y, w = p.w, h = p.h;
+  // slight drop shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.fillRect(x + 4, y + 8, w - 2, 6);
+  // base block
+  ctx.fillStyle = '#7a3b33'; ctx.fillRect(x, y, w, h);
+  // deterministic pseudo-random for consistent brick layout per platform
+  let seed = Math.abs(Math.floor(p.x * 997 + p.y * 43)) % 100000;
+  function sr(){ seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+  // bricks (rows)
+  const brickH = 8;
+  ctx.strokeStyle = 'rgba(30,10,10,0.9)'; ctx.lineWidth = 1;
+  for(let by = y; by < y + h; by += brickH){
+    const offset = ((by - y) / brickH) % 2 === 1 ? -Math.floor(brickH/2) : 0;
+    let bx = x + offset;
+    while(bx < x + w){
+      const bw = Math.min(36, Math.max(16, Math.floor(20 + (sr()*12))));
+      const bx1 = Math.max(bx, x);
+      const bw1 = Math.min(bw, x + w - bx1);
+      if(bw1 > 6){
+        ctx.fillStyle = '#8b3a3a'; ctx.fillRect(bx1, by, bw1 - 1, brickH - 1);
+        ctx.strokeRect(bx1, by, bw1 - 1, brickH - 1);
+      }
+      bx += bw;
+    }
+  }
+  // top highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.06)'; ctx.fillRect(x + 4, y + 2, w - 8, 4);
+}
+
+  // lava
+  ctx.fillStyle = '#f97316'; ctx.fillRect(0, lavaY, W, H - lavaY);
+
+  // player (human)
+  drawHuman(player.x, player.y, player.w, player.h);
+}
+
+function drawSpike(x,y,w,h){
+  ctx.fillStyle = '#333';
+  ctx.beginPath(); ctx.moveTo(x, y + h); ctx.lineTo(x + w/2, y); ctx.lineTo(x + w, y + h); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#000'; ctx.globalAlpha = 0.08; ctx.fillRect(x, y + h - 3, w, 3); ctx.globalAlpha = 1;
+}
+
+function drawHuman(x,y,w,h){
+  // simple human: body, head, eyes
+  ctx.fillStyle = '#3b3b3b'; roundRect(ctx, x, y + 8, w, h - 8, 6); ctx.fill();
+  ctx.fillStyle = '#ffd6a5'; ctx.beginPath(); ctx.arc(x + w/2, y + 6, 10, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#222'; ctx.fillRect(x + w*0.28, y + 4, 4, 6); ctx.fillRect(x + w*0.55, y + 4, 4, 6);
+}
+
+function roundRect(ctx,x,y,w,h,r){ const rr = Math.min(r, w/2, h/2); ctx.beginPath(); ctx.moveTo(x+rr, y); ctx.arcTo(x+w, y, x+w, y+h, rr); ctx.arcTo(x+w, y+h, x, y+h, rr); ctx.arcTo(x, y+h, x, y, rr); ctx.arcTo(x, y, x+w, y, rr); ctx.closePath(); }
+
+function loop(t){
+  if(!running) return;
+  const dt = Math.min((t-last)/1000, 0.03); last = t;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// UI
+const center = document.getElementById('center');
+center.style.display = 'block';
+document.getElementById('start').addEventListener('click', ()=>{ startGame(); document.getElementById('start').style.display='none'; });
+document.getElementById('restart').addEventListener('click', ()=>{ startGame(); document.getElementById('restart').style.display='none'; document.getElementById('start').style.display='none'; });
+
+function startGame(){
+  level = 1; lives = 3; score = 0; updateHUD(); genLevel(level); player.x = 40; player.y = H - 200; running = true; center.style.display = 'none'; last = performance.now(); loop(last); updateBest();
+}
+
+// initial hiccup: ensure we have a generated level visible before start
+genLevel(level);
+updateBest();
+
+// Helpers
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+
+// expose for debugging
+window.game = {startGame, genLevel, player, platforms, spikes};
+</script>
+</body>
+</html>
